@@ -1,3 +1,4 @@
+import io
 import re
 import pdfplumber
 import pandas as pd
@@ -18,8 +19,30 @@ def formatear_numero(valor):
         return f"{valor:,.0f}".replace(",", ".")
     return valor
 
-def extraer_facturas_industriales(ruta_pdf):
-    print(f"\n📄 Procesando (formato industrial): {ruta_pdf.name}")
+def leer_texto_de_pdf(pdf_source):
+    texto_completo = ""
+    with pdfplumber.open(pdf_source) as pdf:
+        for pagina in pdf.pages:
+            texto = pagina.extract_text()
+            if texto:
+                texto_completo += texto + "\n"
+    return texto_completo
+
+
+def obtener_nombre_archivo(ruta_pdf, nombre_archivo=None):
+    if nombre_archivo:
+        return Path(nombre_archivo).name
+    if hasattr(ruta_pdf, "name"):
+        return Path(ruta_pdf.name).name
+    try:
+        return Path(ruta_pdf).name
+    except Exception:
+        return "archivo.pdf"
+
+
+def extraer_facturas_industriales(ruta_pdf, nombre_archivo=None):
+    archivo_nombre = obtener_nombre_archivo(ruta_pdf, nombre_archivo)
+    print(f"\n📄 Procesando (formato industrial): {archivo_nombre}")
     texto_completo = ""
     
     with pdfplumber.open(ruta_pdf) as pdf:
@@ -46,7 +69,7 @@ def extraer_facturas_industriales(ruta_pdf):
     servicio_aseo = re.search(r'SERVICIOS ASEO TRASPASA[^\$]*\$?([\d\.]+)', texto_completo)
     
     datos = {
-        "archivo": ruta_pdf.name,
+        "archivo": archivo_nombre,
         "tipo": "CONSOLIDADA",
         "nombre_cliente": "INDUSTRIAS CENTRALES DEL ACERO SA",
         "direccion": "CL 13 NO 42-10, BOGOTA",
@@ -66,15 +89,10 @@ def extraer_facturas_industriales(ruta_pdf):
     
     return [datos]
 
-def extraer_facturas_individuales(ruta_pdf):
-    print(f"\n📄 Procesando (formato individual): {ruta_pdf.name}")
-    texto_completo = ""
-    
-    with pdfplumber.open(ruta_pdf) as pdf:
-        for pagina in pdf.pages:
-            texto = pagina.extract_text()
-            if texto:
-                texto_completo += texto + "\n"
+def extraer_facturas_individuales(ruta_pdf, nombre_archivo=None):
+    archivo_nombre = obtener_nombre_archivo(ruta_pdf, nombre_archivo)
+    print(f"\n📄 Procesando (formato individual): {archivo_nombre}")
+    texto_completo = leer_texto_de_pdf(ruta_pdf)
     
     resultados = []
     
@@ -184,7 +202,7 @@ def extraer_facturas_individuales(ruta_pdf):
         
         if num_cliente:
             datos = {
-                "archivo": ruta_pdf.name,
+                "archivo": archivo_nombre,
                 "tipo": "INDIVIDUAL",
                 "nombre_cliente": nombre_cliente[:60],
                 "direccion": direccion,
@@ -209,11 +227,52 @@ def extraer_facturas_individuales(ruta_pdf):
     return resultados
 
 def detectar_tipo_factura(ruta_pdf):
-    with pdfplumber.open(ruta_pdf) as pdf:
-        texto = pdf.pages[0].extract_text() or ""
+    texto = leer_texto_de_pdf(ruta_pdf)
     if "CONSUMOS TRASPASADOS" in texto:
         return "consolidada"
     return "individual"
+
+
+def procesar_factura_en_memoria(nombre_archivo, file_bytes):
+    with io.BytesIO(file_bytes) as buffer:
+        tipo = detectar_tipo_factura(buffer)
+        buffer.seek(0)
+        if tipo == "consolidada":
+            return extraer_facturas_industriales(buffer, nombre_archivo)
+        return extraer_facturas_individuales(buffer, nombre_archivo)
+
+
+def procesar_pdfs_en_memoria(archivos):
+    resultados = []
+    for archivo in archivos:
+        if not archivo or not getattr(archivo, "filename", None):
+            continue
+        contenido = archivo.read()
+        if not contenido:
+            continue
+        resultados.extend(procesar_factura_en_memoria(archivo.filename, contenido))
+    return resultados
+
+
+def exportar_a_excel_bytes(resultados):
+    if not resultados:
+        return None
+
+    df = pd.DataFrame(resultados)
+    columnas = ["archivo", "tipo", "nombre_cliente", "direccion", "num_cliente", "nit_empresa_aseo", 
+                "fecha_pago_oportuno", "fecha_suspension", "total_factura", "total_energia", 
+                "total_aseo", "consumo_kwh"]
+    df = df[[col for col in columnas if col in df.columns]]
+
+    for col in ["total_factura", "total_energia", "total_aseo", "consumo_kwh"]:
+        if col in df.columns:
+            df[col] = df[col].apply(lambda x: f"{x:,.0f}".replace(",", ".") if isinstance(x, (int, float)) else x)
+
+    buffer = io.BytesIO()
+    df.to_excel(buffer, index=False, engine="openpyxl")
+    buffer.seek(0)
+    return buffer
+
 
 def exportar_a_excel(resultados, nombre_salida="facturas_enel_completo.xlsx"):
     if not resultados:
