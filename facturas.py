@@ -44,8 +44,6 @@ def extraer_facturas_industriales(ruta_pdf):
     # Desglose
     consumo_energia = re.search(r'CONSUMOS TRASPASADOS[^\$]*\$?([\d\.]+)', texto_completo)
     servicio_aseo = re.search(r'SERVICIOS ASEO TRASPASA[^\$]*\$?([\d\.]+)', texto_completo)
-    contribucion = re.search(r'CONTRIB\. TRASPASADAS[^\$]*\$?([\d\.]+)', texto_completo)
-    otros_cargos = re.search(r'OTROS CARGOS TRASPASA[^\$]*\$?([\d\.]+)', texto_completo)
     
     datos = {
         "archivo": ruta_pdf.name,
@@ -59,15 +57,12 @@ def extraer_facturas_industriales(ruta_pdf):
         "total_factura": limpiar_numero(total_factura),
         "total_energia": limpiar_numero(consumo_energia.group(1) if consumo_energia else None),
         "total_aseo": limpiar_numero(servicio_aseo.group(1) if servicio_aseo else None),
-        "contribucion": limpiar_numero(contribucion.group(1) if contribucion else None),
-        "otros_cargos": limpiar_numero(otros_cargos.group(1) if otros_cargos else None),
         "consumo_kwh": None
     }
     
     print(f"   🏭 Cliente: {datos['nombre_cliente']}")
     print(f"   🆔 N° Cliente: {datos['num_cliente']}")
     print(f"   💰 Total factura: ${formatear_numero(datos['total_factura'])}")
-    print(f"   🗑️ Servicio aseo: ${formatear_numero(datos['total_aseo'])}")
     
     return [datos]
 
@@ -83,95 +78,127 @@ def extraer_facturas_individuales(ruta_pdf):
     
     resultados = []
     
-    facturas = re.split(r'(?=\n\d{2}\.\d+\s*\n)', texto_completo)
+    # Dividir por cada factura (patrón: 64.x)
+    facturas = re.split(r'(?=\n64\.\d+\s*\n)', texto_completo)
     
     for bloque in facturas:
         if len(bloque.strip()) < 200:
             continue
         
-        # Número de cliente (5030870-9)
-        num_cliente = re.search(r'(\d{7,10}-\d)\s*\n\s*Cita este número', bloque)
-        if not num_cliente:
-            num_cliente = re.search(r'[A-Z\s]+\n\s*(\d{7,10}-\d)', bloque)
+        # === 1. NÚMERO DE CLIENTE (el primero que aparece después del nombre) ===
+        num_cliente = None
+        # Buscar patrón: número de 7-10 dígitos con guión
+        numeros = re.findall(r'(\d{7,10}-\d)', bloque)
+        if numeros:
+            # El primer número suele ser el número de cliente
+            num_cliente = numeros[0]
         
-        # Nombre (GIRARDOT - SAN MIGUEL)
+        # === 2. NOMBRE DEL CLIENTE ===
         nombre_cliente = "No encontrado"
-        match = re.search(r'GIRARDOT\s*\n\s*([A-Z\s\.]+)', bloque)
-        if match:
-            sector = match.group(1).strip()
-            nombre_cliente = f"GIRARDOT - {sector}"
+        # Buscar el nombre después del número de versión (64.x)
+        match_nombre = re.search(r'64\.\d+\s*\n\s*([A-Z\s]+)(?:\n|$)', bloque)
+        if match_nombre:
+            nombre_cliente = match_nombre.group(1).strip()
+        else:
+            # Buscar en la línea siguiente
+            lineas = bloque.split('\n')
+            for i, linea in enumerate(lineas):
+                if re.match(r'64\.\d+', linea) and i+1 < len(lineas):
+                    nombre_cliente = lineas[i+1].strip()
+                    break
         
-        # Dirección
-        direccion_match = re.search(r'(KR\s+\d+\s+NO\s+\d+\s+\d+)', bloque)
-        direccion = direccion_match.group(0) if direccion_match else "No encontrada"
+        # === 3. DIRECCIÓN ===
+        direccion = "No encontrada"
+        # Buscar dirección típica (KR, CL, AC, AV, etc.)
+        match_dir = re.search(r'(KR|CL|AV|AC|AK|CARRERA|CALLE)\s+[\d\sA-Z\-]+', bloque, re.IGNORECASE)
+        if match_dir:
+            direccion = match_dir.group(0)[:50]
         
-        # Total energía
-        total_energia = re.search(r'TOTAL ENERGÍA:\s*\$?([\d\.]+)', bloque)
-        if not total_energia:
-            total_energia = re.search(r'SUBTOTAL CONSUMOS:\s*\$?([\d\.]+)', bloque)
+        # === 4. CIUDAD/BARRIO (opcional) ===
+        ciudad = ""
+        # Buscar después de la dirección
+        lineas = bloque.split('\n')
+        for i, linea in enumerate(lineas):
+            if match_dir and linea.strip() == direccion and i+1 < len(lineas):
+                ciudad = lineas[i+1].strip()
+                if ciudad and len(ciudad) < 30:
+                    nombre_cliente = f"{nombre_cliente} - {ciudad}"
+                break
         
-        # === TOTAL ASEO: Buscar el número 157.877 en la lista de números ===
-        total_aseo = None
-        # Buscar TODOS los números en el bloque
+        # === 5. TOTAL ENERGÍA ===
+        total_energia = None
+        # Buscar el número más grande en el bloque (suele ser el total)
         todos_numeros = re.findall(r'\$(\d{1,3}(?:\.\d{3})*)', bloque)
-        
+        valores = []
         for num in todos_numeros:
             try:
                 valor = int(num.replace('.', ''))
-                # El total de aseo debería estar entre 100,000 y 200,000
-                if 100000 < valor < 200000:
+                if valor > 0:
+                    valores.append((valor, num))
+            except:
+                pass
+        
+        if valores:
+            # Ordenar por valor y tomar el más grande (suele ser el total)
+            valores.sort(key=lambda x: x[0], reverse=True)
+            total_energia = valores[0][1]
+        
+        # === 6. TOTAL ASEO ===
+        total_aseo = None
+        for num in todos_numeros:
+            try:
+                valor = int(num.replace('.', ''))
+                # Buscar números entre 50k y 200k (rango típico de aseo)
+                if 50000 < valor < 200000 and valor != total_energia:
                     total_aseo = num
                     break
             except:
                 pass
         
-        # Si no encontró en ese rango, buscar específicamente 157877
-        if not total_aseo:
-            for num in todos_numeros:
-                if num == "157.877":
-                    total_aseo = num
-                    break
-        
-        # NIT empresa aseo (830131031-1)
-        nit_aseo = None
-        # Buscar después de "SERVICIOS AMBIENTALES"
+        # === 7. NIT EMPRESA ASEO ===
+        nit_aseo = "No encontrado"
+        # Buscar después de "SERVICIOS AMBIENTALES" o similar
         nit_match = re.search(r'SERVICIOS AMBIENTALES[^\n]*\n\s*(\d{9,10}-\d)', bloque)
-        if nit_match:
-            nit_aseo = nit_match.group(1)
-        else:
+        if not nit_match:
             # Buscar cualquier NIT que no sea de Enel
             nits = re.findall(r'(\d{9,10}-\d)', bloque)
             for n in nits:
-                if n not in ["382310597-6", "3968375", "5030870-9"] and len(n) > 10:
+                if n not in ["382310597-6", "3968375", num_cliente] and len(n) > 10:
                     nit_aseo = n
                     break
         
-        # Fecha
+        # === 8. FECHA ===
         fechas = re.findall(r'(\d{1,2})\s+([A-Z]{3})\s*\/\s*(\d{4})', bloque)
         fecha_pago = f"{fechas[0][0]}/{fechas[0][1]}/{fechas[0][2]}" if fechas else "No encontrado"
         
-        # Consumo kWh
-        consumo_kwh = re.search(r'CONSUMO ACTIVA SENCILLA\s*[\d\.]+\s*[\d\.]+\s*([\d\.]+)', bloque)
+        # === 9. CONSUMO kWh ===
+        consumo_kwh = None
+        match_kwh = re.search(r'CONSUMO ACTIVA SENCILLA\s*[\d\.]+\s*[\d\.]+\s*([\d\.]+)', bloque)
+        if match_kwh:
+            consumo_kwh = match_kwh.group(1)
+        else:
+            # Buscar en el diagnóstico mostró "CONSUMO ACTIVA SENCILLA" con números
+            match_kwh = re.search(r'CONSUMO ACTIVA SENCILLA\s*[\d\.]+\s*[\d\.]+\s*([\d\.]+)', bloque, re.IGNORECASE)
+            if match_kwh:
+                consumo_kwh = match_kwh.group(1)
         
         if num_cliente:
             datos = {
                 "archivo": ruta_pdf.name,
                 "tipo": "INDIVIDUAL",
-                "nombre_cliente": nombre_cliente,
+                "nombre_cliente": nombre_cliente[:60],
                 "direccion": direccion,
-                "num_cliente": num_cliente.group(1) if num_cliente else "No encontrado",
-                "nit_empresa_aseo": nit_aseo if nit_aseo else "No encontrado",
+                "num_cliente": num_cliente,
+                "nit_empresa_aseo": nit_aseo,
                 "fecha_pago_oportuno": fecha_pago,
                 "fecha_suspension": "No visible",
-                "total_factura": limpiar_numero(total_energia.group(1) if total_energia else None),
-                "total_energia": limpiar_numero(total_energia.group(1) if total_energia else None),
+                "total_factura": limpiar_numero(total_energia),
+                "total_energia": limpiar_numero(total_energia),
                 "total_aseo": limpiar_numero(total_aseo) if total_aseo else 0,
-                "contribucion": None,
-                "otros_cargos": None,
-                "consumo_kwh": limpiar_numero(consumo_kwh.group(1) if consumo_kwh else None)
+                "consumo_kwh": limpiar_numero(consumo_kwh) if consumo_kwh else None
             }
             
-            print(f"   📍 Ubicación: {datos['nombre_cliente']}")
+            print(f"   👤 Cliente: {datos['nombre_cliente'][:50]}")
             print(f"   🆔 N° Cliente: {datos['num_cliente']}")
             print(f"   💰 Total factura: ${formatear_numero(datos['total_factura'])}")
             print(f"   🗑️ Total aseo: ${formatear_numero(datos['total_aseo'])}")
@@ -232,6 +259,6 @@ if __name__ == "__main__":
             todos_resultados.extend(resultados)
         
         if todos_resultados:
-            print("\n⚠️ Cierra el archivo Excel si está abierto...")
-            input("Presiona ENTER para continuar...")
+            print(f"\n📊 Total facturas procesadas: {len(todos_resultados)}")
+            input("\n⚠️ Cierra el archivo Excel si está abierto y presiona ENTER...")
             df = exportar_a_excel(todos_resultados)
