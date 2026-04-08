@@ -3,6 +3,7 @@ import re
 import pdfplumber
 import pandas as pd
 from pathlib import Path
+from openpyxl.styles import Alignment, Font, PatternFill
 
 def limpiar_numero(valor):
     if not valor or valor == "No encontrado":
@@ -254,6 +255,19 @@ def procesar_pdfs_en_memoria(archivos):
     return resultados
 
 
+def aplicar_estilos_encabezado(writer, hoja_nombre="Sheet1"):
+    hoja = writer.sheets.get(hoja_nombre)
+    if hoja is None:
+        return
+    header_fill = PatternFill(start_color="C6F6D5", end_color="C6F6D5", fill_type="solid")
+    header_font = Font(color="003300", bold=True)
+    header_alignment = Alignment(horizontal="center", vertical="center")
+    for celda in hoja[1]:
+        celda.fill = header_fill
+        celda.font = header_font
+        celda.alignment = header_alignment
+
+
 def exportar_a_excel_bytes(resultados):
     if not resultados:
         return None
@@ -269,7 +283,9 @@ def exportar_a_excel_bytes(resultados):
             df[col] = df[col].apply(lambda x: f"{x:,.0f}".replace(",", ".") if isinstance(x, (int, float)) else x)
 
     buffer = io.BytesIO()
-    df.to_excel(buffer, index=False, engine="openpyxl")
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Facturas")
+        aplicar_estilos_encabezado(writer, hoja_nombre="Facturas")
     buffer.seek(0)
     return buffer
 
@@ -290,7 +306,9 @@ def exportar_a_excel(resultados, nombre_salida="facturas_enel_completo.xlsx"):
         if col in df.columns:
             df[col] = df[col].apply(lambda x: f"{x:,.0f}".replace(",", ".") if isinstance(x, (int, float)) else x)
     
-    df.to_excel(nombre_salida, index=False)
+    with pd.ExcelWriter(nombre_salida, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Facturas")
+        aplicar_estilos_encabezado(writer, hoja_nombre="Facturas")
     
     print(f"\n{'='*80}")
     print(f"✅ ¡ÉXITO! Se exportaron {len(resultados)} facturas")
